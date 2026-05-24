@@ -1,0 +1,506 @@
+---
+title: "Tugas Besar Statistika Sains Data"
+author: "Kelompok 05"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+## 1.Install & Load library
+
+```{r}
+library(readxl)   # baca file Excel
+library(dplyr)    # manipulasi data
+library(stringr)  # olah teks
+library(ggplot2)  # visualisasi
+library(caret)    # cross validation
+library(boot)     # bootstrap
+library(car)      # uji VIF (multikolinearitas)
+library(lmtest)   # uji Breusch-Pagan (homoskedastisitas)
+library(nortest)  # uji normalitas
+```
+
+## 2.PREPROCESSING DATA
+
+### Import Data
+
+```{r}
+df_raw <- read.csv("raw_data.csv")
+
+cat("=== CEK DATA AWAL ===\n")
+cat("Jumlah baris:", nrow(df_raw), "\n")
+cat("Jumlah kolom:", ncol(df_raw), "\n")
+glimpse(df_raw)
+```
+
+### Rename Kolom
+
+```{r}
+colnames(df_raw) <- c(
+  "timestamp",    # Waktu pengisian
+  "jurusan",      # A1 - Jurusan
+  "angkatan",     # A2 - Angkatan
+  "ipk_kat",      # A3 - IPK kategori
+  "frek_ai",      # B2 - Frekuensi AI per minggu
+  "durasi_ai",    # B3 - Durasi AI per hari
+  "langsung_ai",  # C1 - Skala 1-5: coba sendiri vs langsung AI
+  "ai_logika",    # C2 - Skala 1-5: frekuensi AI untuk logika
+  "ps_D1",        # D1 - Bisa cari solusi sendiri (1-5)
+  "ps_D2",        # D2 - Bisa cari cara lain jika gagal (1-5)
+  "ps_D3",        # D3 - Bisa ujian tanpa AI (1-5)
+  "ps_D4",        # D4 - Sejak AI jadi kurang berpikir sendiri (1-5) [NEGATIF]
+  "jam_belajar"   # E1 - Jam belajar mandiri per minggu
+)
+
+cat("Kolom berhasil diubah:\n")
+print(colnames(df_raw))
+
+#disesuaikan urutan kolom dengan urutan pertanyaan di gformnyo
+
+```
+
+### Konversi IPK Kategori → Numerik
+
+```{r}
+df_raw$ipk <- case_when(
+  str_detect(df_raw$ipk_kat, "< 2.50")      ~ 2.25,
+  str_detect(df_raw$ipk_kat, "2.50")        ~ 2.75,
+  str_detect(df_raw$ipk_kat, "3.00")        ~ 3.25,
+  str_detect(df_raw$ipk_kat, "3.50")        ~ 3.75,
+  TRUE ~ NA_real_
+)
+
+cat("\nDistribusi IPK kategori:\n")
+print(table(df_raw$ipk_kat, useNA = "always"))
+```
+
+### Konversi Frekuensi AI → Numerik
+
+```{r}
+df_raw$frek_ai_num <- case_when(
+  str_detect(df_raw$frek_ai, "Tidak pernah")        ~ 0,
+  str_detect(df_raw$frek_ai, "1")  & 
+    str_detect(df_raw$frek_ai, "2")                  ~ 1.5,
+  str_detect(df_raw$frek_ai, "3")  & 
+    str_detect(df_raw$frek_ai, "5")                  ~ 4,
+  str_detect(df_raw$frek_ai, "Setiap hari")          ~ 7,
+  TRUE ~ NA_real_
+)
+
+cat("\nMapping Frekuensi AI:\n")
+print(table(df_raw$frek_ai, df_raw$frek_ai_num, useNA = "always"))
+```
+
+### Konversi Durasi AI → Numerik
+
+```{r}
+df_raw$durasi_ai_num <- case_when(
+  str_detect(df_raw$durasi_ai, "< 1")    ~ 0.5,
+  str_detect(df_raw$durasi_ai, "1–2|1-2") ~ 1.5,
+  str_detect(df_raw$durasi_ai, "2–4|2-4") ~ 3,
+  str_detect(df_raw$durasi_ai, "^4 jam$") ~ 4,   
+  str_detect(df_raw$durasi_ai, ">4|> 4") ~ 5,
+  TRUE ~ NA_real_
+)
+```
+
+### Konversi Jam Belajar → Numerik
+
+```{r}
+df_raw$jam_belajar_num <- case_when(
+  str_detect(df_raw$jam_belajar, "< 2|<2")                       ~ 1,
+  str_detect(df_raw$jam_belajar, "2") & 
+    str_detect(df_raw$jam_belajar, "5")                           ~ 3.5,
+  str_detect(df_raw$jam_belajar, "6") & 
+    str_detect(df_raw$jam_belajar, "10")                          ~ 8,
+  str_detect(df_raw$jam_belajar, "11") & 
+    str_detect(df_raw$jam_belajar, "15")                          ~ 13,
+  str_detect(df_raw$jam_belajar, ">15|> 15")                      ~ 18,
+  TRUE ~ NA_real_
+)
+
+cat("\nMapping Jam Belajar:\n")
+print(table(df_raw$jam_belajar, df_raw$jam_belajar_num, useNA = "always"))
+```
+
+### Cleaning Skala Likert
+
+```{r}
+likert_cols <- c("langsung_ai", "ai_logika", "ps_D1", "ps_D2", "ps_D3", "ps_D4")
+
+for (col in likert_cols) {
+  df_raw[[col]] <- suppressWarnings(as.numeric(df_raw[[col]]))
+  df_raw[[col]] <- ifelse(df_raw[[col]] < 1 | df_raw[[col]] > 5, NA, df_raw[[col]])
+}
+
+cat("Missing per kolom Likert:\n")
+print(colSums(is.na(df_raw[, likert_cols])))
+```
+
+### missing value distroyer
+
+```{r}
+# Buang baris dengan missing D2, D3, D4 (listwise deletion)
+df_raw <- df_raw %>% filter(!is.na(ps_D2) & !is.na(ps_D3) & !is.na(ps_D4))
+cat("Data setelah buang missing D2/D3/D4:", nrow(df_raw), "baris\n")
+```
+
+### REVERSE SCORING D4
+
+D4 adalah pernyataan negatif: "AI bikin males mikir sendiri", Skor dibalik: skor tinggi = BAIK untuk problem solving.
+
+```{r}
+df_raw$ps_D4_rev <- 6 - df_raw$ps_D4
+
+cat("\nContoh reverse scoring D4:\n")
+print(head(data.frame(D4_asli = df_raw$ps_D4, D4_reversed = df_raw$ps_D4_rev)))
+```
+
+### Hitung Skor Y (Problem Solving)
+
+Y = rata-rata D1, D2, D3, D4_reversed
+
+```{r}
+df_raw$skor_Y <- rowMeans(
+  df_raw[, c("ps_D1", "ps_D2", "ps_D3", "ps_D4_rev")],
+  na.rm = TRUE
+)
+
+cat("\nDistribusi Skor Y (Problem Solving):\n")
+print(summary(df_raw$skor_Y))
+```
+
+### Standardisasi jurusan
+
+```{r}
+df_raw$jurusan <- case_when(
+  str_detect(tolower(str_trim(df_raw$jurusan)), "sains dat|teknik data")              ~ "Sains Data",
+  str_detect(tolower(str_trim(df_raw$jurusan)), "matematika|pendidikan mat")          ~ "Matematika",
+  str_detect(tolower(str_trim(df_raw$jurusan)), "^dkv$|desain komunikasi")            ~ "DKV",
+  str_detect(tolower(str_trim(df_raw$jurusan)), "farmasi")                            ~ "Farmasi",
+  str_detect(tolower(str_trim(df_raw$jurusan)), "informatika|ptik")                   ~ "Teknik Informatika",
+  str_detect(tolower(str_trim(df_raw$jurusan)), "industri")                           ~ "Teknik Industri",
+  str_detect(tolower(str_trim(df_raw$jurusan)), "elektro")                            ~ "Teknik Elektro",
+  str_detect(tolower(str_trim(df_raw$jurusan)), "kelautan|tekhnik kelautan")          ~ "Teknik Kelautan",
+  str_detect(tolower(str_trim(df_raw$jurusan)), "arsitek")                            ~ "Arsitektur",
+  TRUE                                                                                 ~ "Lainnya"
+)
+
+df_raw$jurusan  <- as.factor(df_raw$jurusan)
+df_raw$angkatan <- as.factor(as.character(df_raw$angkatan))
+print(sort(table(df_raw$jurusan), decreasing = TRUE))
+```
+
+### Hapus Missing Value
+
+```{r}
+df_clean <- df_raw %>%
+  select(
+    jurusan, angkatan, ipk,
+    frek_ai_num, durasi_ai_num,
+    langsung_ai, ai_logika,
+    jam_belajar_num, skor_Y
+  ) %>%
+  rename(
+    frek_ai     = frek_ai_num,
+    durasi_ai   = durasi_ai_num,
+    jam_belajar = jam_belajar_num
+  ) %>%
+  na.omit()
+```
+
+```{r}
+cat("\n=== HASIL PREPROCESSING ===\n")
+cat("Data sebelum cleaning:", nrow(df_raw), "baris\n")
+cat("Data setelah cleaning:", nrow(df_clean), "baris\n")
+cat("Data hilang          :", nrow(df_raw) - nrow(df_clean), "baris\n")
+cat("\nMissing Value per Kolom:\n")
+print(colSums(is.na(df_clean)))
+```
+
+```{r}
+#simpan data bersih
+write.csv(df_clean, "data_bersih_AI.csv", row.names = FALSE)
+cat("\n Data bersih disimpan sebagai 'data_bersih_Tubes_SSD.csv'\n")
+
+
+```
+
+## 3.REGRESI LINIER BERGANDA
+
+### Bangun Model
+
+## f statistik (uji simultan)jadi
+
+```{r}
+#REGRESI LINIER BERGANDA
+
+model_regresi <- lm(
+  skor_Y ~ frek_ai + durasi_ai + langsung_ai + ai_logika + jam_belajar + ipk +
+    jurusan + angkatan,
+  data = df_clean
+)
+summary(model_regresi)
+```
+
+### Uji Asumsi Klasik
+
+```{r}
+#Uji Normalitas Residual
+
+
+# Uji Normalitas Residual
+cat(" Uji Normalitas Residual (Lilliefors) \n")
+uji_normal <- lillie.test(residuals(model_regresi))
+print(uji_normal)
+cat("Interpretasi: p-value =", round(uji_normal$p.value, 4), "\n")
+cat(ifelse(uji_normal$p.value > 0.05,
+           "Horee, Residual BERDISTRIBUSI NORMAL (p > 0.05)\n",
+           "Ohh noo, Residual TIDAK normal (p < 0.05)\n"))
+```
+
+```{r}
+#Uji Multikolinearitas
+
+cat("\n--- Uji Multikolinearitas (VIF) ---\n")
+print(vif(model_regresi))
+cat("Interpretasi: VIF > 10 = ada multikolinearitas \n")
+```
+
+```{r}
+#Uji Homoskedastisitas 
+
+cat("\n--- Uji Homoskedastisitas (Breusch-Pagan) ---\n")
+uji_bp <- bptest(model_regresi)
+print(uji_bp)
+cat("Interpretasi: p-value =", round(uji_bp$p.value, 4), "\n")
+cat(ifelse(uji_bp$p.value > 0.05,
+           "Varians residual HOMOSKEDASTIS (p > 0.05)\n",
+           "Terdapat HETEROSKEDASTISITAS (p < 0.05)\n"))
+```
+
+### Visualisasi Diagnostik
+
+```{r}
+par(mfrow = c(2, 2))
+plot(model_regresi, main = "Diagnostik Model Regresi")
+par(mfrow = c(1, 1))
+```
+
+### Koefisien & Interpretasi
+
+```{r}
+cat("\n--- Koefisien Model ---\n")
+koef <- as.data.frame(summary(model_regresi)$coefficients)
+koef$Signifikan <- ifelse(koef[,4] < 0.001, "***",
+                   ifelse(koef[,4] < 0.01, "**",
+                   ifelse(koef[,4] < 0.05, "*",
+                   ifelse(koef[,4] < 0.1, ".", ""))))
+print(koef)
+
+cat("\nR-squared:", round(summary(model_regresi)$r.squared, 4), "\n")
+cat("Adj R-squared:", round(summary(model_regresi)$adj.r.squared, 4), "\n")
+```
+
+## 4.CROSS VALIDATION (K-FOLD)
+
+```{r}
+set.seed(42) 
+```
+
+### Setup Cross Validation (k=10)
+
+```{r}
+cv_control <- trainControl(
+  method  = "cv",
+  number  = 10,       
+  verboseIter = FALSE
+)
+```
+
+### Training Model dengan CV
+
+```{r}
+model_cv <- train(
+  skor_Y ~ frek_ai + durasi_ai + langsung_ai + ai_logika + jam_belajar +
+           jurusan + angkatan + ipk,
+  data      = df_clean,
+  method    = "lm",
+  trControl = cv_control
+)
+
+cat("\n--- Hasil Cross Validation (10-Fold) ---\n")
+print(model_cv)
+
+cat("\n--- Metrik Evaluasi ---\n")
+hasil_cv <- model_cv$results
+cat("RMSE  :", round(hasil_cv$RMSE, 4),
+    "rata-rata error prediksi (skala Y: 1-5)\n")
+cat("R²    :", round(hasil_cv$Rsquared, 4),
+    "proporsi variansi Y yang dijelaskan model\n")
+cat("MAE   :", round(hasil_cv$MAE, 4),
+    "rata-rata absolut error\n")
+
+```
+
+### Visualisasi Hasil CV per Fold
+
+```{r}
+cv_detail <- model_cv$resample
+cat("\nDetail per Fold:\n")
+print(cv_detail)
+
+#Plot RMSE per fold
+ggplot(cv_detail, aes(x = Resample, y = RMSE, group = 1)) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 3) +
+  geom_hline(yintercept = mean(cv_detail$RMSE),
+             linetype = "dashed", color = "red") +
+  labs(title = "RMSE per Fold — 10-Fold Cross Validation",
+       x = "Fold", y = "RMSE",
+       caption = "Garis merah = rata-rata RMSE") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ggsave("plot_cv_rmse.png", width = 8, height = 5, dpi = 150)
+cat("\n plot CV disimpan sebagai 'plot_cv_rmse.png'\n")
+
+```
+
+## 5.BOOTSTRAP
+
+```{r}
+set.seed(42)
+```
+
+### Fungsi Bootstrap untuk Koefisien Regresi
+
+```{r}
+fungsi_bootstrap <- function(data, indices) {
+  d <- data[indices, ]
+  model_boot <- lm(
+    skor_Y ~ frek_ai + durasi_ai + langsung_ai + ai_logika + jam_belajar + ipk,
+    data = d
+  )
+  return(coef(model_boot))
+}
+```
+
+### Jalankan Bootstrap
+
+```{r}
+cat("Menjalankan 1000 iterasi bootstrap... (wait yaa)\n")
+hasil_boot <- boot(
+  data      = df_clean,
+  statistic = fungsi_bootstrap,
+  R         = 1000       
+)
+
+cat("\n--- Hasil Bootstrap ---\n")
+print(hasil_boot)
+```
+
+### Confidence Interval Bootstrap
+
+```{r}
+cat("\n--- Confidence Interval 95% per Koefisien ---\n")
+
+nama_koef <- names(coef(lm(
+  skor_Y ~ frek_ai + durasi_ai + langsung_ai + ai_logika + jam_belajar + ipk,
+  data = df_clean
+)))
+
+tabel_ci <- data.frame(
+  Variabel     = nama_koef,
+  Estimasi     = round(hasil_boot$t0, 4),
+  Bias         = round(colMeans(hasil_boot$t) - hasil_boot$t0, 4),
+  Std_Error    = round(apply(hasil_boot$t, 2, sd), 4),
+  CI_Lower_95  = NA,
+  CI_Upper_95  = NA
+)
+
+for (i in seq_along(nama_koef)) {
+  ci <- tryCatch(
+    boot.ci(hasil_boot, type = "perc", index = i)$percent[4:5],
+    error = function(e) c(NA, NA)
+  )
+  tabel_ci$CI_Lower_95[i] <- round(ci[1], 4)
+  tabel_ci$CI_Upper_95[i] <- round(ci[2], 4)
+}
+
+print(tabel_ci)
+
+cat("\nInterpretasi CI Bootstrap:\n")
+cat("Jika interval TIDAK mencakup 0 - koefisien STABIL & signifikan\n")
+cat("Jika interval MENCAKUP 0 - koefisien tidak stabil\n")
+```
+
+### Visualisasi Distribusi Bootstrap
+
+```{r}
+#Pilih variabel utama: frek_ai (index 2)
+df_boot_dist <- data.frame(koef_frek_ai = hasil_boot$t[, 2])
+
+ggplot(df_boot_dist, aes(x = koef_frek_ai)) +
+  geom_histogram(fill = "steelblue", color = "white",
+                 bins = 40, alpha = 0.8) +
+  geom_vline(xintercept = hasil_boot$t0[2],
+             color = "red", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = tabel_ci$CI_Lower_95[2],
+             color = "orange", linetype = "dotted", linewidth = 1) +
+  geom_vline(xintercept = tabel_ci$CI_Upper_95[2],
+             color = "orange", linetype = "dotted", linewidth = 1) +
+  labs(
+    title    = "Distribusi Bootstrap - Koefisien Frekuensi AI",
+    subtitle = "Merah = estimasi asli | Oranye = CI 95%",
+    x        = "Nilai Koefisien",
+    y        = "Frekuensi"
+  ) +
+  theme_minimal()
+
+ggsave("plot_bootstrap_frek_ai.png", width = 8, height = 5, dpi = 150)
+cat("\n plot Bootstrap disimpan sebagai 'plot_bootstrap_frek_ai.png'\n")
+
+# Plot jam_belajar
+index_jam <- which(nama_koef == "jam_belajar")
+df_boot_jam <- data.frame(koef = hasil_boot$t[, index_jam])
+
+ggplot(df_boot_jam, aes(x = koef)) +
+  geom_histogram(fill = "darkgreen", color = "white", bins = 40, alpha = 0.8) +
+  geom_vline(xintercept = hasil_boot$t0[index_jam], color = "red", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = tabel_ci$CI_Lower_95[index_jam], color = "orange", linetype = "dotted", linewidth = 1) +
+  geom_vline(xintercept = tabel_ci$CI_Upper_95[index_jam], color = "orange", linetype = "dotted", linewidth = 1) +
+  labs(title = "Distribusi Bootstrap - Koefisien Jam Belajar Mandiri",
+       subtitle = "Merah = estimasi asli | Oranye = CI 95%",
+       x = "Nilai Koefisien", y = "Frekuensi") +
+  theme_minimal()
+ggsave("plot_bootstrap_jam_belajar.png", width = 8, height = 5, dpi = 150)
+
+# Plot langsung_ai
+index_langsung <- which(nama_koef == "langsung_ai")
+df_boot_langsung <- data.frame(koef = hasil_boot$t[, index_langsung])
+
+ggplot(df_boot_langsung, aes(x = koef)) +
+  geom_histogram(fill = "tomato", color = "white", bins = 40, alpha = 0.8) +
+  geom_vline(xintercept = hasil_boot$t0[index_langsung], color = "red", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = tabel_ci$CI_Lower_95[index_langsung], color = "orange", linetype = "dotted", linewidth = 1) +
+  geom_vline(xintercept = tabel_ci$CI_Upper_95[index_langsung], color = "orange", linetype = "dotted", linewidth = 1) +
+  labs(title = "Distribusi Bootstrap - Koefisien Langsung Tanya AI",
+       subtitle = "Merah = estimasi asli | Oranye = CI 95%",
+       x = "Nilai Koefisien", y = "Frekuensi") +
+  theme_minimal()
+ggsave("plot_bootstrap_langsung_ai.png", width = 8, height = 5, dpi = 150)
+
+```
+
+### RINGKASAN AKHIR
+
+```{r}
+cat("\n\n========== RINGKASAN HASIL ANALISIS ==========\n")
+cat("Model    : Regresi Linier Berganda\n")
+cat("R²       :", round(summary(model_regresi)$r.squared, 4), "\n")
+cat("Adj R²   :", round(summary(model_regresi)$adj.r.squared, 4), "\n")
+cat("RMSE CV  :", round(hasil_cv$RMSE, 4), "\n")
+cat("MAE CV   :", round(hasil_cv$MAE, 4), "\n")
+cat("Bootstrap: 1000 iterasi selesai\n")
+```

@@ -25,7 +25,7 @@ library(nortest)  # uji normalitas
 ### Import Data
 
 ```{r}
-df_raw <- read.csv("raw_data.csv")
+df_raw <- read.csv("D:/Dawnloads/Tugas Besar SSD/Data/raw_data.csv")
 
 cat("=== CEK DATA AWAL ===\n")
 cat("Jumlah baris:", nrow(df_raw), "\n")
@@ -285,6 +285,18 @@ cat(ifelse(uji_bp$p.value > 0.05,
 par(mfrow = c(2, 2))
 plot(model_regresi, main = "Diagnostik Model Regresi")
 par(mfrow = c(1, 1))
+# Cara 4: Menggunakan ggplot2 (tampilan lebih profesional)
+library(ggplot2)
+
+res_data <- data.frame(residual = residuals(model_regresi))
+
+ggplot(res_data, aes(sample = residual)) +
+  stat_qq(color = "blue") +
+  stat_qq_line(color = "red", linewidth = 1) +
+  labs(title = "QQ Plot Residual", 
+       x = "Theoretical Quantiles", 
+       y = "Sample Quantiles") +
+  theme_minimal()
 ```
 
 ### Koefisien & Interpretasi
@@ -442,10 +454,10 @@ cat("Jika interval MENCAKUP 0 - koefisien tidak stabil\n")
 df_boot_dist <- data.frame(koef_frek_ai = hasil_boot$t[, 2])
 
 ggplot(df_boot_dist, aes(x = koef_frek_ai)) +
-  geom_histogram(fill = "steelblue", color = "white",
+  geom_histogram(fill = "#de5b4c", color = "white",
                  bins = 40, alpha = 0.8) +
   geom_vline(xintercept = hasil_boot$t0[2],
-             color = "red", linetype = "dashed", linewidth = 1) +
+             color = "#335", linetype = "dashed", linewidth = 1) +
   geom_vline(xintercept = tabel_ci$CI_Lower_95[2],
              color = "orange", linetype = "dotted", linewidth = 1) +
   geom_vline(xintercept = tabel_ci$CI_Upper_95[2],
@@ -466,8 +478,8 @@ index_jam <- which(nama_koef == "jam_belajar")
 df_boot_jam <- data.frame(koef = hasil_boot$t[, index_jam])
 
 ggplot(df_boot_jam, aes(x = koef)) +
-  geom_histogram(fill = "darkgreen", color = "white", bins = 40, alpha = 0.8) +
-  geom_vline(xintercept = hasil_boot$t0[index_jam], color = "red", linetype = "dashed", linewidth = 1) +
+  geom_histogram(fill = "#955873", color = "white", bins = 40, alpha = 0.8) +
+  geom_vline(xintercept = hasil_boot$t0[index_jam], color = "#331", linetype = "dashed", linewidth = 1) +
   geom_vline(xintercept = tabel_ci$CI_Lower_95[index_jam], color = "orange", linetype = "dotted", linewidth = 1) +
   geom_vline(xintercept = tabel_ci$CI_Upper_95[index_jam], color = "orange", linetype = "dotted", linewidth = 1) +
   labs(title = "Distribusi Bootstrap - Koefisien Jam Belajar Mandiri",
@@ -481,8 +493,8 @@ index_langsung <- which(nama_koef == "langsung_ai")
 df_boot_langsung <- data.frame(koef = hasil_boot$t[, index_langsung])
 
 ggplot(df_boot_langsung, aes(x = koef)) +
-  geom_histogram(fill = "tomato", color = "white", bins = 40, alpha = 0.8) +
-  geom_vline(xintercept = hasil_boot$t0[index_langsung], color = "red", linetype = "dashed", linewidth = 1) +
+  geom_histogram(fill = "#3351b1", color = "white", bins = 40, alpha = 0.8) +
+  geom_vline(xintercept = hasil_boot$t0[index_langsung], color = "#331", linetype = "dashed", linewidth = 1) +
   geom_vline(xintercept = tabel_ci$CI_Lower_95[index_langsung], color = "orange", linetype = "dotted", linewidth = 1) +
   geom_vline(xintercept = tabel_ci$CI_Upper_95[index_langsung], color = "orange", linetype = "dotted", linewidth = 1) +
   labs(title = "Distribusi Bootstrap - Koefisien Langsung Tanya AI",
